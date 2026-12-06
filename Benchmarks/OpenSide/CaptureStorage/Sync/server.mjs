@@ -3,11 +3,14 @@ import express from 'express';
 import { Storage } from '@google-cloud/storage';
 import { GoogleAuth } from 'google-auth-library';
 import { verifyAttestation } from 'node-app-attest';
+import { limitPerMinute } from './enrollment-limit.mjs';
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '64kb' }));
 app.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+app.post('/v2/device/challenge', limitPerMinute(30));
+app.post('/v2/device/enroll', limitPerMinute(12));
+app.use(express.json({ limit: '64kb' }));
 const storage = new Storage();
 const bucket = storage.bucket(process.env.CAPTURE_BUCKET);
 const registry = storage.bucket(process.env.ENROLLMENT_BUCKET);
