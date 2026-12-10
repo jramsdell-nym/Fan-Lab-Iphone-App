@@ -6,10 +6,12 @@
 0be250652b1b939cb732e00c7881419d520919c1502d19fcad0c2191ea78f6fc  Vendor/hitting-body-bat-ios-v2/HittingBatMotion.mlpackage/Data/com.apple.CoreML/weights/weight.bin
 0f020e4f2181693732553f4e6da6021ed835abbae5bed41588645f27fc1f52ad  Vendor/hitting-motion-ios-v1/coreml-parity.json
 15e80a7a48c873e6c9ac43b53c42eefc2216c595f74fb83e23e175c4a56c72f1  FanLabTests/Fixtures/body-bat-v2-fixtures/missing-limb-x.f32
+16bb4ffc87ae266ea0f8c899ec19b2b96f0000e43b4d271726db9fd1399d9c6a  Benchmarks/OpenSide/Assets/DesignAssets.xcassets/SwingChallenge.imageset/SwingChallenge.jpg
 1adf5e03ea623dcf8bd20a8d07225df93551a86123ad2f910e3bef2625949610  FanLab/Resources/body-bat-v2/scaler.json
 1adf5e03ea623dcf8bd20a8d07225df93551a86123ad2f910e3bef2625949610  Vendor/hitting-body-bat-ios-v2/scaler.json
 1b448bb4f9e6c1af5d1180313ebb9bec0ed763553d4dd53316ed46d756f18b41  Vendor/hitting-motion-ios-v1/metadata.json
 1bc969941a5f3f58924a1a93f083043eb66ed916fdc5ffa778903487117ea7f1  FanLabTests/Fixtures/body-bat-v2-fixtures/short-embedding.f32
+21a879c4741a0972e6216854751d354a1bb3aaa690a0c4ad10e63c7297aff2ac  Benchmarks/OpenSide/Assets/DesignAssets.xcassets/SwingFindMatch.imageset/SwingFindMatch.jpg
 21b2b2417559dc472215c878d4f7c6d8035d4e8b9d953b4ae302c33851ab3d5b  FanLabTests/Fixtures/body-bat-v2-fixtures/left-preparation.json
 21b2b2417559dc472215c878d4f7c6d8035d4e8b9d953b4ae302c33851ab3d5b  FanLabTests/Fixtures/body-bat-v2-fixtures/missing-limb-preparation.json
 21b2b2417559dc472215c878d4f7c6d8035d4e8b9d953b4ae302c33851ab3d5b  FanLabTests/Fixtures/body-bat-v2-fixtures/missing-tip-preparation.json
@@ -19,7 +21,9 @@
 2cb9b95212d414a6ccd00182cd10ec705059cf577d523444a1b5ff66f653c8ca  Vendor/hitting-motion-ios-v1/schema.json
 2db11e854acc2ded25348a46186d59f232ffb7a12aa9930fbefda51d1cd17e9a  Vendor/hitting-body-bat-ios-v2/model-weights.pt
 2f30db1bc3af2add086030da29d0bc5bdde99472f395dface71c82416c3ccb64  Vendor/bat-tracking-v1/bat-export.json
+2fc3c4faa3d7dc0fe65b7cd6b8d7a83fb4c37f94d98fa58e4979b89193af6a8f  Benchmarks/OpenSide/Assets/DesignAssets.xcassets/SwingHero.imageset/SwingHero.jpg
 30bdbd7fc7b734a17023e92acbd09f88c13c75ebb522465753415e1f7dc628a7  Vendor/hitting-motion-ios-v1/parity-short.json
+38f681b1c324232075f0a68677c78f96247fe777fd3559abb8f34017e109d202  Benchmarks/OpenSide/Assets/DesignAssets.xcassets/SwingMetsLogo.imageset/SwingMetsLogo.png
 3c4045364b4bb0133dc1d79fc5ba311efd52c9c5f8cecc8462b84b7b108e6b2d  Vendor/hitting-motion-ios-v1/swift-right-output.json
 3fc33c970dd7a77862eb1f7a39389faeebd6553abffcf1c1b765e4666d3975ac  Vendor/hitting-motion-ios-v1/HittingMotion.mlpackage/Data/com.apple.CoreML/weights/weight.bin
 56d17a8b205ba8093c24181d54b3488a156d7f0875fe88caab8772fbc15284cf  FanLabTests/Fixtures/body-bat-v2-fixtures/left-x.f32

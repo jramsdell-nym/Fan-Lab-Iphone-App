@@ -56,11 +56,12 @@ final class CaptureCloudBackup: ObservableObject {
         if receipt.issue != nil { return "Sync needs attention" }
         return pending(entry.id).isEmpty ? "Synced" : connected ? "Queued" : "Waiting for network"
     }
-    func captured(_ id: UUID, side: String, at date: Date) {
+    func captured(_ id: UUID, side: String?, at date: Date) {
         do {
-            try SwingLibrary.saveCaptureStatus(id: id, name: "capture.json",
-                fields: ["battingSide": side, "capturedAt": ISO8601DateFormatter().string(from: date),
-                         "appBuild": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""])
+            var fields = ["capturedAt": ISO8601DateFormatter().string(from: date),
+                          "appBuild": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""]
+            fields["battingSide"] = side
+            try SwingLibrary.saveCaptureStatus(id: id, name: "capture.json", fields: fields)
         } catch { metadataError(id) }
         recorded(id)
     }
@@ -136,8 +137,8 @@ struct SwingLibraryPanel: View {
     var onOpen: (SwingLibrary.Entry) -> Void
     @State private var showStatus = false
 
-    var body: some View {
-        SwingLibraryView(entries: model.libraryEntries, isLoading: model.libraryLoading, message: model.libraryMessage,
+    private var library: SwingLibraryView {
+        var view = SwingLibraryView(entries: model.libraryEntries, isLoading: model.libraryLoading, message: model.libraryMessage,
                          onOpen: onOpen, backupStatus: backup.status,
                          onConfigureBackup: backup.bucket == nil ? nil : { showStatus = true },
                          thumbnailURL: { entry in
@@ -145,6 +146,15 @@ struct SwingLibraryPanel: View {
                              if entry.source == .camera { return SwingLibrary.cameraMovieURL(for: entry) }
                              return model.samples.first { $0.id == entry.sampleID && $0.sha256 == entry.sampleSHA256 }?.url
                          })
+        #if SWING_DESIGN
+        view.pendingCaptures = model.pendingSideCaptures
+        view.onChooseSide = model.requestBattingSide(for:)
+        #endif
+        return view
+    }
+
+    var body: some View {
+        library
             .task { backup.resume(); await model.refreshLibrary() }
             .sheet(isPresented: $showStatus) {
                 NavigationStack {

@@ -19,13 +19,13 @@ independent signature or certification of the models.
 
 In landscape, tap the trophy to open **Leaderboards** and pick a Met. In his bio, **Study 3D Swing** opens his Mets Man replay with orbit, a scrubber and an A–B loop. Choose which swing to study when a switch-hitter has two references.
 
-**Try to Match** opens Capture with that Met as the target. Each Met has one global leaderboard for the current scoring model. A player’s best qualifying camera challenge sets their rank. An ordinary capture with no target still runs the closest-Met reveal.
+**Try to Match** opens Capture for a guest. Pick a Met and take a swing. The result shows the match percentage and a replay before asking for a name. An ordinary capture with no target still runs the closest-Met reveal.
 
-The challenge result opens paused against the chosen Met. Scrub, switch between side by side and overlay, or compare with the closest Met overall. **Try again** keeps the target selected. Reopen a scored attempt from Library to return to its comparison. To open directly on the roster in a simulator build with matching assets, launch with `-leaderboards`.
+The challenge replay opens paused against the chosen Met. Scrub, switch between side by side and overlay, or compare with the closest Met overall. **Swing Again** starts a fresh guest turn against the same Met. **Save Replay** confirms the swing already recorded in the on-device Library. **Post Score** lets the hitter enter initials or a nickname, or choose a saved player, then review the name and score before confirming. Only qualifying swings can be posted. The Design preview uses an on-device leaderboard. Builds with competition configured rank each player's best posted score on that Met's shared board.
 
-On **Capture**, tap the player name or **Who’s up?** to switch hitters or add a nickname. Choose **Left**, **Right**, or **Switch** when adding a player. Capture uses that profile’s batting side. Switch hitters can choose LHH or RHH for the take. Hold the phone in either landscape orientation.
+Outside a challenge, **Who’s up?** lets an operator switch local player profiles. The standard camera build supports **Left**, **Right**, or **Switch** profiles. Design detects batting side from the swing.
 
-Camera captures sync to private Mets storage. Successful reconstructions also sync their tracked frames, solved motion and match data. The leaderboard shows nicknames and best scores. [Automatic capture sync](CaptureStorage/Sync/README.md) · [Leaderboard service](CompetitionStorage/README.md)
+In builds configured for private Mets backup, camera captures sync to private storage independently of posting a score. Successful reconstructions also sync their tracked frames, solved motion and match data. The shared leaderboard displays nicknames, best scores and ranks. [Automatic capture sync](CaptureStorage/Sync/README.md) · [Leaderboard service](CompetitionStorage/README.md)
 
 For interactive simulator QA, generate a simulator preview with the sample catalog and launch the app with `-simulate-camera auto -leaderboards`. **Start countdown** runs a saved clip through the camera capture pipeline. This stand-in camera is compiled only for Simulator. The navigation destinations are Capture, Library and Leaderboards.
 
@@ -54,6 +54,21 @@ python3 Benchmarks/OpenSide/generate_project.py \
 as `benchmark.mov`; changing the filename does not transcode it. Supply a video
 format AVFoundation can decode, with sufficient frames for the selected count.
 The generator does not download footage or models.
+
+### Run the MetsMocap design preview
+
+Use the AppleHitting models and replay assets from the release handoff. Set `APPLE_TEAM_ID` to your development signing team for installation on an iPhone. The design workspace opens the editable app sources and supports portrait and landscape. It saves swings on the device. [Model and asset setup](TESTFLIGHT.md#prepare-the-archive)
+
+```sh
+python3 Benchmarks/OpenSide/generate_project.py --design-preview \
+  --package-root "$APPLE_HITTING" --rigs "$REPLAY_RIGS" \
+  --match-library "$MATCH_LIBRARY" --studio-image "$REPLAY_STUDIO" --redshift-cpu-only
+xcrun xed build-metsmocap-design/MetsMocapDesign.xcworkspace
+```
+
+Choose the `MetsMocapDesign` scheme and your iPhone or simulator, then Run. Rerun the generator after adding Swift files or changing the model packages.
+
+The design preview lets guests play immediately and detects their batting side on each recording. Film the hitter’s full body from the open side and include their starting stance. The processing screen confirms the detected side before 3D reconstruction. If the swing was tracked but the stance is ambiguous, choose the batting side after capture or later from Swing Library. If too little of the hitter or bat was tracked for 3D, the original video remains available there.
 
 ### Simulator and benchmark samples
 

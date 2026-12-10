@@ -28,6 +28,9 @@ targets:
       - FavoriteMetCompetition.swift
       - FavoriteMetCompetitionTests.swift
       - FavoriteMetUITests.swift
+      - BallparkArcadeUITests.swift
+      - BallparkDesignUITests.swift
+      - BallparkSideDetectionUITests.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.fanlab.matchtests.ui
@@ -46,4 +49,10 @@ schemes:
       environmentVariables:
         MATCH_TEST_APP_ID: "${MATCH_TEST_APP_ID}"
         MATCH_TEST_INPUT: "${MATCH_TEST_INPUT}"
+        SWING_ARCADE_QUALIFIED_CLIP: "${SWING_ARCADE_QUALIFIED_CLIP}"
+        SWING_ARCADE_INELIGIBLE_CLIP: "${SWING_ARCADE_INELIGIBLE_CLIP}"
+        SWING_SIDE_TEST_LEFT_CLIP: "${SWING_SIDE_TEST_LEFT_CLIP}"
+        SWING_SIDE_TEST_RIGHT_CLIP: "${SWING_SIDE_TEST_RIGHT_CLIP}"
+        SWING_RECOVERY_LEFT_CLIP: "${SWING_RECOVERY_LEFT_CLIP}"
+        SWING_RECOVERY_LEGACY_ID: "${SWING_RECOVERY_LEGACY_ID}"
         COMPETITION_TEST_WRITES: "${COMPETITION_TEST_WRITES}"

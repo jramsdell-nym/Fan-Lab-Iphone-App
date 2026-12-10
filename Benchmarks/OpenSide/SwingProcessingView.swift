@@ -38,6 +38,17 @@ struct SwingProcessingPreview {
     let duration: Double
     let title: String
     var phase: SwingProcessingPhase
+    var isDetectingBattingSide = false
+    var detectedSide: SwingBattingSide?
+
+    var battingSideMessage: String? {
+        guard isDetectingBattingSide else { return nil }
+        switch detectedSide {
+        case .left: return "Left-handed swing"
+        case .right: return "Right-handed swing"
+        case nil: return "Checking batting side…"
+        }
+    }
 }
 
 /// Read one upright frame from the finalized movie, independently of the camera and inference queues.
@@ -72,6 +83,19 @@ struct SwingProcessingView: View {
                         .font(.system(size: min(headingSize, 44), weight: .bold))
                         .foregroundStyle(.white)
                         .accessibilityIdentifier("swingProcessingStage")
+                    if let message = swing.battingSideMessage {
+                        Label(message, systemImage: swing.detectedSide == nil ? "viewfinder" : "checkmark.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(swing.detectedSide == nil ? Color.secondary : orange)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(message)
+                            .accessibilityIdentifier("swingProcessingBattingSide")
+                            .onChange(of: swing.detectedSide) { _, detected in
+                                if detected != nil && UIAccessibility.isVoiceOverRunning {
+                                    UIAccessibility.post(notification: .announcement, argument: message)
+                                }
+                            }
+                    }
                     if let summary = swing.phase.frameSummary {
                         Text(summary).font(.subheadline.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.85))

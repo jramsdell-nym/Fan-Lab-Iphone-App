@@ -52,10 +52,28 @@ enum FavoriteMetTrackingQuality {
     }
 
     static func retakeReason(frames: [Frame], aspectRatio: Double) -> String? {
+        evidence(frames: frames, aspectRatio: aspectRatio).reason
+    }
+
+    // A stationary but well-tracked clip can be replayed, even though it cannot score.
+    static func reconstructionIssue(frames: [Frame], aspectRatio: Double) -> String? {
+        switch evidence(frames: frames, aspectRatio: aspectRatio) {
+        case .bodyMissing:
+            return "The tracker couldn’t follow the hitter for enough of this swing to make a 3D replay. For another take, film the batter directly from the open side and keep other players out of the frame."
+        case .handsMissing:
+            return "The tracker couldn’t follow both hands long enough for a 3D replay. For another take, film from the batter’s open side with both hands visible as they swing."
+        case .batMissing:
+            return "The tracker couldn’t follow the bat barrel long enough for a 3D replay. For another take, leave room around the hitter so the whole bat stays in view."
+        case .stationary, .swing:
+            return nil
+        }
+    }
+
+    private static func evidence(frames: [Frame], aspectRatio: Double) -> Evidence {
         guard frames.count >= 4, aspectRatio.isFinite, aspectRatio > 0,
               frames.allSatisfy({ $0.time.isFinite }),
               zip(frames, frames.dropFirst()).allSatisfy({ $0.time < $1.time }) else {
-            return Evidence.bodyMissing.reason
+            return .bodyMissing
         }
         let observed = frames.map { Observed($0, aspect: aspectRatio) }
         // Extended film-room clips can begin or end on a long hold. Check one contiguous
@@ -69,7 +87,7 @@ enum FavoriteMetTrackingQuality {
             best = max(best, evaluate(observed[start..<end]))
             if best == .swing || end == observed.count { break }
         }
-        return best.reason
+        return best
     }
 
     private static func percentile(_ sorted: [Double], _ q: Double) -> Double {

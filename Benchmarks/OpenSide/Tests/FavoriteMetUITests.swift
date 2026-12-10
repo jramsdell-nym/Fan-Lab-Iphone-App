@@ -29,7 +29,7 @@ final class FavoriteMetUITests: XCTestCase {
         app.buttons["challengeStudyReset"].tap()
         capture("Study 3D Swing")
         app.buttons["studyChallengeStart"].tap()
-        selectParticipant("Switch Demo", app, hand: "S")
+        XCTAssertFalse(app.textFields["challengeNickname"].exists)
         XCTAssertTrue(app.buttons["startCameraCountdown"].waitForExistence(timeout: 10))
         capture("Capture with the phone tilted right")
         rotate(.landscapeLeft, app: app, control: app.buttons["startCameraCountdown"])
@@ -46,7 +46,7 @@ final class FavoriteMetUITests: XCTestCase {
     func testGlobalDeviceOneScoresRightHandedReference() throws {
         let app = try cloudCamera("jack")
         openLindorBoard(app)
-        try playCameraChallenge(in: app, nickname: "QA Cedar", hand: "R", reference: "R")
+        try playCameraChallenge(in: app, nickname: "QA Cedar", reference: "R")
     }
 
     func testGlobalDeviceTwoScoresLeftHandedReference() throws {
@@ -54,7 +54,7 @@ final class FavoriteMetUITests: XCTestCase {
         openLindorBoard(app)
         app.buttons["challengeSide-L"].tap()
         XCTAssertTrue(sharedStanding("QA Cedar", app).waitForExistence(timeout: 30))
-        try playCameraChallenge(in: app, nickname: "QA Maple", hand: "L", reference: "L")
+        try playCameraChallenge(in: app, nickname: "QA Maple", reference: "L")
         XCTAssertTrue(sharedStanding("QA Cedar", app).exists)
         app.buttons["challengeSide-R"].tap()
         XCTAssertTrue(sharedStanding("QA Maple", app).waitForExistence(timeout: 15))
@@ -112,12 +112,14 @@ final class FavoriteMetUITests: XCTestCase {
         return try launchCamera(fixture)
     }
 
-    private func playCameraChallenge(in app: XCUIApplication, nickname: String, hand: String, reference: String) throws {
+    private func playCameraChallenge(in app: XCUIApplication, nickname: String, reference: String) throws {
         app.buttons["challengeSide-" + reference].tap()
-        selectParticipant(nickname, app, hand: hand)
         app.buttons["challengeStart"].tap()
         let start = app.buttons["startCameraCountdown"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
+        if app.buttons["captureQuick" + reference + "HH"].exists {
+            app.buttons["captureQuick" + reference + "HH"].tap()
+        }
         start.tap()
         let score = app.staticTexts["favoriteTargetPercent"]
         XCTAssertTrue(score.waitForExistence(timeout: 360))
@@ -128,6 +130,18 @@ final class FavoriteMetUITests: XCTestCase {
         let counter = try XCTUnwrap(scrubber.value as? String)
         app.buttons["favoriteComparisonOverlay"].tap()
         XCTAssertEqual(scrubber.value as? String, counter)
+        let post = app.buttons["arcadePostScore"]
+        XCTAssertTrue(post.isEnabled)
+        post.tap()
+        let field = app.textFields["arcadeNickname"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText(nickname + "\n")
+        if app.buttons["arcadeReviewScore"].exists { app.buttons["arcadeReviewScore"].tap() }
+        let confirmation = app.buttons["arcadeConfirmScore"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["arcadePostSummary"].firstMatch.label.contains(nickname))
+        confirmation.tap()
         let global = app.descendants(matching: .any)["favoriteCompetitionStanding"].firstMatch
         XCTAssertTrue(global.exists)
         capture("Captured swing against chosen Met")
@@ -179,33 +193,6 @@ final class FavoriteMetUITests: XCTestCase {
             lindor.tap()
         }
         XCTAssertEqual(name.label, "Francisco Lindor")
-    }
-
-    private func selectParticipant(_ nickname: String, _ app: XCUIApplication, hand: String = "R") {
-        let picker = app.buttons["challengeParticipantPicker"]
-        let field = app.textFields["challengeNickname"]
-        if !field.exists {
-            XCTAssertTrue(picker.waitForExistence(timeout: 10))
-            picker.tap()
-            let existing = app.buttons[nickname]
-            if existing.exists {
-                existing.tap()
-            } else {
-                let add = app.buttons["challengeNewParticipant"]
-                (add.exists ? add : app.buttons["Add player"]).tap()
-                XCTAssertTrue(field.waitForExistence(timeout: 5))
-            }
-        }
-        if field.exists {
-            field.tap()
-            field.typeText(nickname + "\n")
-        }
-        let chooseHand = app.buttons["challengeHand-" + hand]
-        if chooseHand.exists {
-            chooseHand.tap()
-            app.buttons["challengeSavePlayer"].tap()
-        }
-        XCTAssertTrue(picker.label.contains(nickname))
     }
 
     private func capture(_ name: String) {

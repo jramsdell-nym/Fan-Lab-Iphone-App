@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 from profile_adapters import instrument_adapter
 from tracking_variants import HITTER_LOCATOR_STRIDES, use_buffered_hitter_locator
@@ -35,6 +36,28 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def defer_reconstruction_side(source: str) -> str:
+    """Let the design app track first and supply the actual side to the transformer."""
+    # The shipped adapter uses the side as its tracking-session marker even though
+    # neither 2D detector reads it. Use the validated frame width for that marker.
+    active = "guard side != nil else { throw SwingReconstructionError.noActiveSwing }"
+    replacements = [
+        ("    private var side: SwingBattingSide?\n", "", 1),
+        ("func begin(side: SwingBattingSide, width:", "func begin(width:", 1),
+        ("        self.side = side\n", "", 1),
+        (active, active.replace("side != nil", "width > 0"), 2),
+        ("func finish() throws -> SwingReplay", "func finish(side: SwingBattingSide) throws -> SwingReplay", 1),
+        ("guard let side else { throw SwingReconstructionError.noActiveSwing }",
+         "guard width > 0 else { throw SwingReconstructionError.noActiveSwing }", 1),
+        ("        side = nil\n", "        width = 0\n        height = 0\n", 1),
+    ]
+    for old, new, expected in replacements:
+        if source.count(old) != expected:
+            raise ValueError(f"Unrecognized swing-side boundary in verified reconstruction adapter: {old!r}")
+        source = source.replace(old, new)
+    return source
 
 
 def safe_member(root: Path, name: str) -> Path:
@@ -179,7 +202,9 @@ def write_project(output: Path, sources: list[Path], resources: list[Path], mode
                   testflight: bool, build_number: int, bundle_id: str, bat_batch_size: int = 1,
                   capture_bucket: str | None = None, capture_broker: str | None = None,
                   competition_origin: str | None = None, simulator_preview: bool = False,
-                  attest_environment: str | None = None) -> None:
+                  attest_environment: str | None = None, design_preview: bool = False) -> Path:
+    camera_app = testflight or design_preview
+    name = "MetsMocapDesign" if design_preview else NAME
     objects: dict[str, str] = {}
 
     def uid(key: str) -> str:
@@ -192,7 +217,7 @@ def write_project(output: Path, sources: list[Path], resources: list[Path], mode
 
     refs, source_builds, resource_builds = [], [], []
     for path in sources + models + resources:
-        relative = path.relative_to(output).as_posix()
+        relative = os.path.relpath(path, output)
         kind = ("sourcecode.swift" if path.suffix == ".swift" else
                 "folder.mlpackage" if path.suffix == ".mlpackage" else
                 "folder.assetcatalog" if path.suffix == ".xcassets" else
@@ -205,7 +230,7 @@ def write_project(output: Path, sources: list[Path], resources: list[Path], mode
         build = obj("build:" + relative, "{isa=PBXBuildFile;fileRef=" + ref + ";}")
         (source_builds if path in sources or path in models else resource_builds).append(build)
     product = obj("product", "{isa=PBXFileReference;explicitFileType=wrapper.application;"
-                  "includeInIndex=0;path=" + NAME + ".app;sourceTree=BUILT_PRODUCTS_DIR;}")
+                  "includeInIndex=0;path=" + name + ".app;sourceTree=BUILT_PRODUCTS_DIR;}")
     products = obj("products", "{isa=PBXGroup;children=" + array([product])
                    + ';name=Products;sourceTree="<group>";}')
     group = obj("group", "{isa=PBXGroup;children=" + array(refs + [products]) + ';sourceTree="<group>";}')
@@ -236,17 +261,23 @@ def write_project(output: Path, sources: list[Path], resources: list[Path], mode
             "com.apple.developer.devicecheck.appattest-environment": attest_environment,
         }))
         settings['"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]"'] = "Device.entitlements"
-    if testflight:
+    if camera_app:
         settings["ASSETCATALOG_COMPILER_APPICON_NAME"] = "AppIcon"
+    conditions = []
     if bat_batch_size == 4:
-        settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = "$(inherited) METSMOCAP_BAT_BATCH_FOUR"
+        conditions.append("METSMOCAP_BAT_BATCH_FOUR")
+    if design_preview:
+        conditions.append("SWING_DESIGN")
+        settings["DEVELOPMENT_TEAM"] = os.environ.get("APPLE_TEAM_ID", "")
+    if conditions:
+        settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = " ".join(["$(inherited)", *conditions])
     config = obj("release", "{isa=XCBuildConfiguration;name=Release;buildSettings={"
                  + "".join(key + "=" + quote(value) + ";" for key, value in settings.items()) + "};}")
     configs = obj("configs", "{isa=XCConfigurationList;buildConfigurations=" + array([config])
                   + ";defaultConfigurationIsVisible=0;defaultConfigurationName=Release;}")
     target = obj("target", "{isa=PBXNativeTarget;buildConfigurationList=" + configs
-                 + ";buildPhases=" + array(phases) + ";buildRules=();dependencies=();name=" + NAME
-                 + ";productName=" + NAME + ";productReference=" + product
+                 + ";buildPhases=" + array(phases) + ";buildRules=();dependencies=();name=" + name
+                 + ";productName=" + name + ";productReference=" + product
                  + ';productType="com.apple.product-type.application";}')
     project_config = obj("project-release", "{isa=XCBuildConfiguration;name=Release;buildSettings={};}")
     project_configs = obj("project-configs", "{isa=XCConfigurationList;buildConfigurations="
@@ -256,13 +287,13 @@ def write_project(output: Path, sources: list[Path], resources: list[Path], mode
                   "hasScannedForEncodings=0;knownRegions=(en,Base);mainGroup=" + group
                   + ";productRefGroup=" + products + ';projectDirPath="";projectRoot="";targets='
                   + array([target]) + ";}")
-    directory = output / (NAME + ".xcodeproj")
+    directory = output / (name + ".xcodeproj")
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "project.pbxproj").write_text("// !$*UTF8*$!\n{archiveVersion=1;classes={};objectVersion=56;objects={\n"
         + "\n".join(ident + "=" + value + ";" for ident, value in sorted(objects.items()))
         + "\n};rootObject=" + project + ";}\n")
     ref = (f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{target}" '
-           f'BuildableName="{NAME}.app" BlueprintName="{NAME}" ReferencedContainer="container:{NAME}.xcodeproj"/>')
+           f'BuildableName="{name}.app" BlueprintName="{name}" ReferencedContainer="container:{name}.xcodeproj"/>')
     scheme = f'''<?xml version="1.0" encoding="UTF-8"?>
 <Scheme LastUpgradeVersion="2600" version="1.3">
 <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES"><BuildActionEntries><BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">{ref}</BuildActionEntry></BuildActionEntries></BuildAction>
@@ -273,22 +304,26 @@ def write_project(output: Path, sources: list[Path], resources: list[Path], mode
 '''
     schemes = directory / "xcshareddata/xcschemes"
     schemes.mkdir(parents=True, exist_ok=True)
-    (schemes / (NAME + ".xcscheme")).write_text(scheme)
+    (schemes / (name + ".xcscheme")).write_text(scheme)
     info = {
-        "CFBundleDevelopmentRegion": "en", "CFBundleDisplayName": "MetsMocap" if testflight else "Open Side Benchmark",
+        "CFBundleDevelopmentRegion": "en", "CFBundleDisplayName": "MetsMocap" if camera_app else "Open Side Benchmark",
         "CFBundleExecutable": "$(EXECUTABLE_NAME)", "CFBundleIdentifier": "$(PRODUCT_BUNDLE_IDENTIFIER)",
         "CFBundleInfoDictionaryVersion": "6.0", "CFBundleName": "$(PRODUCT_NAME)",
         "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "$(MARKETING_VERSION)",
         "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)", "LSRequiresIPhoneOS": True,
         "NSCameraUsageDescription": "Record benchmark frames to measure on-device swing reconstruction.",
         "NSMotionUsageDescription": "Keep your recorded swing upright in either landscape orientation.",
-        "UILaunchScreen": {}, "UIFileSharingEnabled": not testflight, "LSSupportsOpeningDocumentsInPlace": not testflight,
+        "UILaunchScreen": {}, "UIFileSharingEnabled": not camera_app, "LSSupportsOpeningDocumentsInPlace": not camera_app,
         "UISupportedInterfaceOrientations": ["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"],
         "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": False},
     }
-    if testflight:
+    if camera_app:
         # Networking uses the operating system's HTTPS implementation.
         info["ITSAppUsesNonExemptEncryption"] = False
+    if design_preview:
+        info["CFBundleDisplayName"] = "MetsMocap Design"
+        info["NSCameraUsageDescription"] = "Record your swing for replay on this iPhone."
+        info["UISupportedInterfaceOrientations"].insert(0, "UIInterfaceOrientationPortrait")
     if capture_bucket:
         info["MetsMocapCaptureBucket"] = capture_bucket
         info["NSCameraUsageDescription"] = "Record swings for replay. Camera video, tracking and match results sync automatically to private Mets staff storage."
@@ -297,6 +332,14 @@ def write_project(output: Path, sources: list[Path], resources: list[Path], mode
     if competition_origin:
         info["MetsMocapCompetitionOrigin"] = competition_origin
     (output / "Info.plist").write_bytes(plistlib.dumps(info))
+    if design_preview:
+        workspace = output / f"{name}.xcworkspace"
+        workspace.mkdir(exist_ok=True)
+        contents = ET.Element("Workspace", version="1.0")
+        ET.SubElement(contents, "FileRef", location=f"group:{directory.name}")
+        ET.ElementTree(contents).write(workspace / "contents.xcworkspacedata", encoding="utf-8", xml_declaration=True)
+        return workspace
+    return directory
 
 
 def main() -> None:
@@ -324,7 +367,10 @@ def main() -> None:
     parser.add_argument("--match-library", type=Path, help="Private roster catalog, pose arrays and SHA256SUMS (requires --rigs)")
     parser.add_argument("--studio-image", type=Path, help="Optional private replay studio PNG")
     parser.add_argument("--app-icon", type=Path, help="Private PNG artwork to composite into the TestFlight icon")
-    parser.add_argument("--testflight", action="store_true", help="Generate the camera-first beta with optional Film Room samples")
+    app = parser.add_mutually_exclusive_group()
+    app.add_argument("--design-preview", action="store_true",
+                     help="Create an editable MetsMocap Design workspace for an on-device, local-only UI preview")
+    app.add_argument("--testflight", action="store_true", help="Generate the camera-first beta with optional Film Room samples")
     parser.add_argument("--bundle-id", help="Explicit App ID for the Apple team (TestFlight defaults to com.nymets.metsmocap)")
     parser.add_argument("--build-number", type=int, help="Positive CFBundleVersion (default 10 for local builds, 11 for the beta)")
     parser.add_argument("--capture-bucket", help="Private Cloud Storage bucket for optional camera uploads")
@@ -342,8 +388,19 @@ def main() -> None:
     parser.set_defaults(mixed_precision_body=None)
     parser.add_argument("--side", choices=("R", "L"), default="R")
     args = parser.parse_args()
-    build_number = args.build_number if args.build_number is not None else (11 if args.testflight else 10)
-    bundle_id = args.bundle_id or ("com.nymets.metsmocap" if args.testflight else "com.example.fanlab.opensidebenchmark")
+    camera_app = args.testflight or args.design_preview
+    if args.design_preview:
+        default_id, default_build = "com.nymets.metsmocap.design", 1
+        if args.bundle_id and args.bundle_id != default_id:
+            parser.error("--design-preview uses its own com.nymets.metsmocap.design identifier")
+        if args.capture_bucket or args.capture_broker or args.competition_origin or args.app_attest_environment:
+            parser.error("--design-preview runs locally without capture, competition, or App Attest services")
+    elif args.testflight:
+        default_id, default_build = "com.nymets.metsmocap", 11
+    else:
+        default_id, default_build = "com.example.fanlab.opensidebenchmark", 10
+    bundle_id = args.bundle_id or default_id
+    build_number = args.build_number if args.build_number is not None else default_build
     if not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", bundle_id):
         parser.error("--bundle-id must be an explicit reverse-DNS bundle identifier")
     if build_number <= 0:
@@ -359,8 +416,8 @@ def main() -> None:
         parser.error("--capture-broker requires --capture-bucket and a valid service address")
     if args.competition_origin and not service_origin(args.competition_origin):
         parser.error("--competition-origin requires a valid service address")
-    if args.testflight and args.video:
-        parser.error("--testflight excludes the standalone --video benchmark input")
+    if camera_app and args.video:
+        parser.error("Camera app builds exclude the standalone --video benchmark input")
     if args.app_icon and not args.testflight:
         parser.error("--app-icon is available for --testflight")
     if args.match_library and not args.rigs:
@@ -389,6 +446,8 @@ def main() -> None:
         raise ValueError("RELEASE.json must be covered by SHA256SUMS")
     release = json.loads(release_path.read_text())
     benchmark_sources = sorted(HERE.glob("*.swift"))
+    if not args.design_preview:
+        benchmark_sources = [source for source in benchmark_sources if not source.name.startswith("Ballpark")]
     if not benchmark_sources:
         raise ValueError("No benchmark Swift sources found beside this generator")
     adapters = [p.relative_to(package).as_posix() for p in sorted((package / "Integration").glob("*.swift"))]
@@ -396,6 +455,8 @@ def main() -> None:
     if not adapters or not any(p.startswith("Integration/") for p in adapters):
         raise ValueError("Package has no Integration Swift adapters")
     output = ROOT / ("build-openside-testflight" if args.testflight else "build-openside")
+    if args.design_preview:
+        output = ROOT / "build-metsmocap-design"
     # Only explicitly selected resources enter the TestFlight target.
     if output.is_symlink():
         raise ValueError("Generated output must not be a symlink")
@@ -403,9 +464,11 @@ def main() -> None:
     sources, resources, models = [], [], []
     source_hashes = {}
     for source in benchmark_sources:
-        target = output / "Sources/Benchmark" / source.name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        target = source
+        if not args.design_preview:
+            target = output / "Sources/Benchmark" / source.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
         source_hashes["Benchmark/" + source.name] = sha256(target)
         sources.append(target)
     for relative in adapters:
@@ -437,6 +500,8 @@ def main() -> None:
                 target.write_text(stage_bat_batch_reconstruction(target.read_text()))
         if args.profile_inference:
             target.write_text(instrument_adapter(relative, target.read_text()))
+        if args.design_preview and relative == "Integration/SwingReconstruction.swift":
+            target.write_text(defer_reconstruction_side(target.read_text()))
         source_hashes[relative] = sha256(target)
         sources.append(target)
     endpoint_model = None
@@ -452,7 +517,7 @@ def main() -> None:
             copy_verified(package, relative, target, entries)
         models.append(target)
     metadata = ["Redshift/Model/scaler.json", "Redshift/Model/schema.json", "RELEASE.json"]
-    if not args.testflight:
+    if not camera_app:
         metadata.append("Redshift/Validation/field")
     for relative in metadata:
         target = output / "Resources" / Path(relative).name
@@ -461,7 +526,7 @@ def main() -> None:
     checksums = output / "Resources/SHA256SUMS"
     icon_source_hash = None
     package_files = entries
-    if args.testflight:
+    if camera_app:
         acknowledgments = ("Licenses/R2-Ultralytics-AGPL-3.0.txt", "Notices/MMPose-APACHE-2.0.txt", "Notices/RTMPose.md")
         for relative in acknowledgments:
             target = output / "Resources" / Path(relative).name
@@ -491,6 +556,11 @@ def main() -> None:
                         })
                     target.write_bytes(plistlib.dumps(privacy))
             resources.append(target)
+        if args.design_preview:
+            design_assets = HERE / "Assets/DesignAssets.xcassets"
+            if not design_assets.is_dir():
+                raise ValueError(f"Missing design asset catalog at {design_assets}")
+            resources.append(design_assets)
         if args.app_icon:
             icon = args.app_icon.expanduser().resolve(strict=True)
             if icon.suffix.lower() != ".png":
@@ -514,7 +584,7 @@ def main() -> None:
     resources.append(checksums)
     studio_source = args.studio_image
     local_studio = HERE / "Assets/ReplayStudio.png"
-    if studio_source is None and not args.testflight and local_studio.is_file():
+    if studio_source is None and not camera_app and local_studio.is_file():
         studio_source = local_studio
     studio_hash = None
     if studio_source is not None:
@@ -545,7 +615,7 @@ def main() -> None:
         resources.append(rig_dir)
     library = args.match_library
     local_library = HERE / "Assets/MatchLibrary"
-    if library is None and args.rigs and not args.testflight and local_library.is_dir():
+    if library is None and args.rigs and not camera_app and local_library.is_dir():
         library = local_library
     if library is not None:
         library = library.expanduser().resolve(strict=True)
@@ -589,13 +659,13 @@ def main() -> None:
         "packageRelease": release.get("models", {}).get("redshift", {}).get("release", "AppleHitting"),
         "packageManifestSHA256": manifest_hash, "packageReleaseSHA256": entries["RELEASE.json"],
         "packageReleaseMetadata": release, "videoName": "benchmark.mov" if args.video else None,
-        "videoSHA256": video_hash, "battingSide": args.side, "fixtureDirectory": None if args.testflight else "field",
+        "videoSHA256": video_hash, "battingSide": args.side, "fixtureDirectory": None if camera_app else "field",
         "sampleManifestSHA256": sample_manifest_hash,
         "replayRigManifestSHA256": rig_manifest_hash,
         "matchLibraryManifestSHA256": match_manifest_hash,
         "replayStudioSHA256": studio_hash, "appIconSourceSHA256": icon_source_hash,
         "redshiftComputeUnits": "cpuOnly" if args.redshift_cpu_only else "cpuAndGPU",
-        "defaultMode": "camera" if args.testflight else ("video" if args.video else "fixture-1"),
+        "defaultMode": "camera" if camera_app else ("video" if args.video else "fixture-1"),
         "verifiedPackageFiles": len(entries), "packageFileSHA256": package_files,
         "benchmarkSourceSHA256": source_hashes,
         "generatorSHA256": sha256(Path(__file__)),
@@ -605,11 +675,11 @@ def main() -> None:
     config_path = output / "Resources/benchmark-config.json"
     config_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n")
     resources.append(config_path)
-    write_project(output, sources, resources, models, args.testflight, build_number, bundle_id, args.bat_batch_size,
-                  args.capture_bucket, args.capture_broker, args.competition_origin,
-                  args.simulator_preview, args.app_attest_environment)
+    entry = write_project(output, sources, resources, models, args.testflight, build_number, bundle_id, args.bat_batch_size,
+                          args.capture_bucket, args.capture_broker, args.competition_origin,
+                          args.simulator_preview, args.app_attest_environment, args.design_preview)
     print(f"Verified {len(entries)} package files; manifest SHA256 {manifest_hash}")
-    print(output / (NAME + ".xcodeproj"))
+    print(entry)
 
 
 if __name__ == "__main__":

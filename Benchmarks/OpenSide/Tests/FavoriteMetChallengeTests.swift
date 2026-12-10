@@ -20,6 +20,19 @@ final class FavoriteMetChallengeTests: XCTestCase {
         XCTAssertNotNil(FavoriteMetTrackingQuality.retakeReason(frames: frames(sweep: 24..<42, bat: false), aspectRatio: 1.77))
         XCTAssertNil(FavoriteMetTrackingQuality.retakeReason(frames: frames(sweep: 24..<42), aspectRatio: 1.77))
         XCTAssertNil(FavoriteMetTrackingQuality.retakeReason(frames: frames(count: 240, sweep: 184..<201), aspectRatio: 1.77))
+        let stationary = frames(sweep: 0..<0)
+        XCTAssertNil(FavoriteMetTrackingQuality.reconstructionIssue(frames: stationary, aspectRatio: 1.77))
+        let missingWrist: [Frame] = stationary.map { frame in
+            var joints = frame.joints
+            joints[5] = nil
+            return (frame.time, joints, frame.tip)
+        }
+        XCTAssertNotNil(FavoriteMetTrackingQuality.reconstructionIssue(frames: missingWrist, aspectRatio: 1.77))
+        let sparse: [Frame] = (0..<120).map { i in
+            (Double(i) / 60, i < 11 ? initial : Array(repeating: nil, count: 12),
+             i < 35 ? CGPoint(x: 0.5, y: 0.5) : nil)
+        }
+        XCTAssertNotNil(FavoriteMetTrackingQuality.reconstructionIssue(frames: sparse, aspectRatio: 1.77))
     }
 
     private func fixture() -> URL {
@@ -92,6 +105,81 @@ final class FavoriteMetChallengeTests: XCTestCase {
         let reopened = FavoriteMetStandings(fileURL: url)
         XCTAssertEqual(reopened.currentParticipant, selected)
         XCTAssertEqual(reopened.attempt(for: recorded.swingID), recorded)
+    }
+
+    @MainActor
+    func testNameOnlyProfilesPersistWithoutOverwritingLegacyHands() async throws {
+        let url = fixture()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = FavoriteMetStandings(fileURL: url)
+        let former = try store.select(name: "Alex", handedness: .switchHitter)
+        let guest = try store.select(name: " Guest ", allowNameOnly: true)
+        XCTAssertNil(guest.handedness)
+        XCTAssertNil(guest.lastSwitchSide)
+        XCTAssertEqual(guest.name, "Guest")
+        let saved = try store.record(attempt(guest, score: 0.93))
+
+        let reopened = FavoriteMetStandings(fileURL: url)
+        XCTAssertEqual(reopened.currentParticipant, guest)
+        XCTAssertEqual(try reopened.select(name: "alex", allowNameOnly: true), former)
+        XCTAssertEqual(try reopened.select(name: "guest", allowNameOnly: true), guest)
+        XCTAssertEqual(reopened.attempt(for: saved.swingID), saved)
+        XCTAssertThrowsError(try reopened.select(name: " ", allowNameOnly: true))
+    }
+
+    @MainActor
+    func testArcadeConfirmationCreatesOneIdentityAndOnePostAcrossRelaunch() async throws {
+        let url = fixture(), swingID = UUID()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = FavoriteMetStandings(fileURL: url)
+        let sharedPhonePlayer = try store.select(name: "Previous player", allowNameOnly: true)
+        func result(_ participant: ChallengeParticipant) -> ChallengeAttempt {
+            var score = attempt(participant, score: 0.93, swingID: swingID)
+            score.globalBoardPlayerID = "soto"
+            score.globalBoardOriginID = "test-service"
+            return score
+        }
+        XCTAssertTrue(store.pendingCompetitionAttempts.isEmpty)
+        XCTAssertNil(store.attempt(for: swingID))
+        let posted = try store.post(swingID: swingID, nickname: " Ace ", makeAttempt: result)
+        XCTAssertEqual(store.currentParticipant, sharedPhonePlayer)
+        XCTAssertEqual(store.participants.map(\.name), ["Previous player", "Ace"])
+        XCTAssertEqual(store.pendingCompetitionAttempts, [posted])
+        let reopened = FavoriteMetStandings(fileURL: url)
+        XCTAssertEqual(reopened.pendingCompetitionAttempts, [posted])
+        XCTAssertEqual(try reopened.post(swingID: swingID, nickname: "ACE", makeAttempt: result), posted)
+        XCTAssertThrowsError(try reopened.post(swingID: swingID, nickname: "Other player", makeAttempt: result))
+        XCTAssertEqual(reopened.board(referenceID: posted.referenceID, versionID: posted.versionID).map(\.best), [posted])
+        XCTAssertEqual(reopened.participants.count, 2)
+        try reopened.markCompetitionQueued(swingID: swingID)
+        let queued = FavoriteMetStandings(fileURL: url)
+        XCTAssertTrue(queued.pendingCompetitionAttempts.isEmpty)
+        XCTAssertEqual(queued.attempt(for: swingID), posted)
+        XCTAssertEqual(try queued.post(swingID: swingID, nickname: "ace", makeAttempt: result), posted)
+        XCTAssertTrue(queued.pendingCompetitionAttempts.isEmpty)
+    }
+
+    @MainActor
+    func testArcadePostValidatesBeforePersistingAndReusesSavedPlayer() async throws {
+        let url = fixture(), swingID = UUID()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = FavoriteMetStandings(fileURL: url)
+        XCTAssertThrowsError(try store.post(swingID: swingID, nickname: "New") { fan in
+            self.attempt(fan, score: .nan, swingID: swingID)
+        })
+        XCTAssertNil(store.currentParticipant)
+        XCTAssertTrue(store.participants.isEmpty)
+        XCTAssertNil(store.attempt(for: swingID))
+        let fan = try store.select(name: "Soto fan", handedness: .switchHitter)
+        _ = try store.select(name: "Current player", handedness: .right)
+        let posted = try store.post(swingID: swingID, nickname: "soto FAN") {
+            self.attempt($0, score: 0.94, swingID: swingID)
+        }
+        XCTAssertEqual(posted.participantID, fan.id)
+        XCTAssertEqual(store.participants.count, 2)
+        XCTAssertEqual(store.participants.first, fan)
+        XCTAssertEqual(store.currentParticipant?.name, "Current player")
+        XCTAssertTrue(store.pendingCompetitionAttempts.isEmpty, "A local-only board never queues a cloud score.")
     }
 
     @MainActor

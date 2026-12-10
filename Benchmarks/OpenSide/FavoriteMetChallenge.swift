@@ -41,6 +41,7 @@ struct ChallengeAttempt: Codable, Equatable {
     var enteredCompetition: Bool? = nil
     // A v2 leaderboard combines both batting sides for one Met. Earlier results have no global entry.
     var globalBoardPlayerID: String? = nil
+    var globalBoardOriginID: String? = nil
 
     var percent: Int { Int((100 * cosine).rounded()) }
 
@@ -64,6 +65,8 @@ final class FavoriteMetStandings: ObservableObject {
         var participants: [ChallengeParticipant] = []
         var currentID: UUID?
         var attempts: [ChallengeAttempt] = []
+        // Omitted by older builds. These confirmed scores still need to reach the durable outbox.
+        var pendingCompetitionSwingIDs: [UUID]?
 
         func validate() throws {
             let ids = Set(participants.map(\.id))
@@ -71,7 +74,10 @@ final class FavoriteMetStandings: ObservableObject {
                   currentID.map(ids.contains) ?? true,
                   participants.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
                   Set(attempts.map(\.swingID)).count == attempts.count,
-                  attempts.allSatisfy({ $0.valid && ids.contains($0.participantID) }) else {
+                  attempts.allSatisfy({ $0.valid && ids.contains($0.participantID) }),
+                  Set(pendingCompetitionSwingIDs ?? []).isSubset(of: Set(attempts.compactMap {
+                      $0.globalBoardPlayerID == nil ? nil : $0.swingID
+                  })) else {
                 throw BenchmarkFailure("The saved leaderboard could not be read.")
             }
         }
@@ -84,6 +90,10 @@ final class FavoriteMetStandings: ObservableObject {
 
     var participants: [ChallengeParticipant] { snapshot.participants }
     var currentParticipant: ChallengeParticipant? { participants.first { $0.id == snapshot.currentID } }
+    var pendingCompetitionAttempts: [ChallengeAttempt] {
+        let pending = Set(snapshot.pendingCompetitionSwingIDs ?? [])
+        return snapshot.attempts.filter { pending.contains($0.swingID) }
+    }
 
     init(fileURL: URL? = nil) {
         deviceLocalDirectory = fileURL == nil
@@ -102,25 +112,31 @@ final class FavoriteMetStandings: ObservableObject {
     }
 
     @discardableResult
-    func select(name: String, handedness: HitterHandedness? = nil) throws -> ChallengeParticipant {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw BenchmarkFailure("Enter a nickname to take a turn.") }
+    func select(name: String, handedness: HitterHandedness? = nil, allowNameOnly: Bool = false) throws -> ChallengeParticipant {
         var next = snapshot
-        let participant: ChallengeParticipant
-        if let index = next.participants.firstIndex(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            if let handedness { next.participants[index].handedness = handedness }
-            participant = next.participants[index]
-            if snapshot.currentID == participant.id, snapshot.participants[index] == participant { return participant }
-        } else {
-            guard let handedness else { throw BenchmarkFailure("Choose Left, Right or Switch for this player.") }
-            guard trimmed.unicodeScalars.count <= 40, !trimmed.unicodeScalars.contains(where: {
-                CharacterSet.controlCharacters.contains($0)
-            }) else { throw BenchmarkFailure("Use a nickname of up to 40 characters on one line.") }
-            participant = ChallengeParticipant(id: UUID(), name: trimmed, handedness: handedness)
-            next.participants.append(participant)
-        }
+        let participant = try resolve(name: name, handedness: handedness, allowNameOnly: allowNameOnly, in: &next)
+        if snapshot.currentID == participant.id, snapshot.participants == next.participants { return participant }
         next.currentID = participant.id
         try persist(next)
+        return participant
+    }
+
+    private func resolve(name: String, handedness: HitterHandedness?, allowNameOnly: Bool,
+                         in next: inout Snapshot) throws -> ChallengeParticipant {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw BenchmarkFailure("Enter initials or a nickname.") }
+        guard trimmed.unicodeScalars.count <= 40, !trimmed.unicodeScalars.contains(where: {
+            CharacterSet.controlCharacters.contains($0)
+        }) else { throw BenchmarkFailure("Use a nickname of up to 40 characters on one line.") }
+        if let index = next.participants.firstIndex(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            if let handedness { next.participants[index].handedness = handedness }
+            return next.participants[index]
+        }
+        guard handedness != nil || allowNameOnly else {
+            throw BenchmarkFailure("Choose Left, Right or Switch for this player.")
+        }
+        let participant = ChallengeParticipant(id: UUID(), name: trimmed, handedness: handedness)
+        next.participants.append(participant)
         return participant
     }
 
@@ -134,6 +150,36 @@ final class FavoriteMetStandings: ObservableObject {
 
     func attempt(for swingID: UUID) -> ChallengeAttempt? {
         snapshot.attempts.first { $0.swingID == swingID }
+    }
+
+    /// A confirmed arcade post creates the identity and the score in one write. The next
+    /// person using this phone starts as a guest regardless of the posting nickname.
+    @discardableResult
+    func post(swingID: UUID, nickname: String,
+              makeAttempt: (ChallengeParticipant) -> ChallengeAttempt) throws -> ChallengeAttempt {
+        var next = snapshot
+        let participant = try resolve(name: nickname, handedness: nil, allowNameOnly: true, in: &next)
+        let attempt = makeAttempt(participant)
+        guard attempt.valid, attempt.swingID == swingID, attempt.participantID == participant.id else {
+            throw BenchmarkFailure("This swing cannot be added to the leaderboard.")
+        }
+        if let existing = self.attempt(for: swingID) {
+            guard existing == attempt else { throw BenchmarkFailure("This swing already has a posted score.") }
+            return existing
+        }
+        next.attempts.append(attempt)
+        if attempt.globalBoardPlayerID != nil {
+            next.pendingCompetitionSwingIDs = (next.pendingCompetitionSwingIDs ?? []) + [swingID]
+        }
+        try persist(next)
+        return attempt
+    }
+
+    func markCompetitionQueued(swingID: UUID) throws {
+        guard snapshot.pendingCompetitionSwingIDs?.contains(swingID) == true else { return }
+        var next = snapshot
+        next.pendingCompetitionSwingIDs?.removeAll { $0 == swingID }
+        try persist(next)
     }
 
     @discardableResult

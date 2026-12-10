@@ -24,6 +24,13 @@ struct MetsMatchResult {
     fileprivate let versionID: String
 
     func cosine(for referenceID: String) -> Double? { referenceScores[referenceID] }
+
+    func challengeScore(for referenceID: String, catalogVersion: String) throws -> Double {
+        guard catalogVersion == versionID, let score = cosine(for: referenceID) else {
+            throw BenchmarkFailure("This batting-side reference is unavailable for scoring.")
+        }
+        return score
+    }
 }
 
 struct MetsMatchLibrary {
@@ -168,9 +175,7 @@ extension FavoriteMetStandings {
     func record(swingID: UUID, participantID: UUID, referenceID: String,
                 versionID: String, match: MetsMatchResult, practice: Bool = false,
                 globalBoardPlayerID: String? = nil) throws -> ChallengeAttempt {
-        guard versionID == match.versionID, let score = match.cosine(for: referenceID) else {
-            throw BenchmarkFailure("This batting-side reference is unavailable for scoring.")
-        }
+        let score = try match.challengeScore(for: referenceID, catalogVersion: versionID)
         let boardVersion = MetsMatchLibrary.boardVersion(versionID: versionID, practice: practice)
         return try record(ChallengeAttempt(swingID: swingID, participantID: participantID,
                                            referenceID: referenceID, versionID: boardVersion, cosine: score,

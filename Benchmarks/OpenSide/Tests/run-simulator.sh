@@ -34,10 +34,21 @@ output="$here/../../../build-openside-ui-tests"
 mkdir -p "$output"
 cp "$here/ComparisonTests.swift" "$here/CameraLibraryReplayTests.swift" "$here/TestHost.swift" "$here/../RigidBatTrack.swift" "$here/RigidBatTrackTests.swift" "$output/"
 cp "$here/../LiveSwingMovieWriter.swift" "$here/LiveSwingMovieWriterTests.swift" "$output/"
-cp "$here/../FavoriteMetChallenge.swift" "$here/FavoriteMetChallengeTests.swift" "$here/FavoriteMetUITests.swift" "$output/"
+cp "$here/../FavoriteMetChallenge.swift" "$here/FavoriteMetChallengeTests.swift" "$here/FavoriteMetUITests.swift" "$here/BallparkDesignUITests.swift" "$output/"
+cp "$here/BallparkSideDetectionUITests.swift" "$here/BallparkArcadeUITests.swift" "$output/"
 cp "$here/../FavoriteMetTrackingQuality.swift" "$output/"
 cp "$here/../FavoriteMetCompetition.swift" "$here/FavoriteMetCompetitionTests.swift" "$output/"
 xcodegen generate --spec "$here/project.yml" --project-root "$output" --project "$output" --quiet
+set --
+if [ "$MATCH_TEST_APP_ID" = com.nymets.metsmocap.design ]; then
+    xcrun simctl privacy "$simulator" grant camera "$MATCH_TEST_APP_ID"
+    set -- -only-testing:ComparisonTests/BallparkDesignUITests -only-testing:ComparisonTests/BallparkArcadeUITests \
+        -only-testing:ComparisonTests/FavoriteMetChallengeTests -only-testing:ComparisonTests/FavoriteMetCompetitionTests
+    if { [ -n "${SWING_SIDE_TEST_LEFT_CLIP:-}" ] && [ -n "${SWING_SIDE_TEST_RIGHT_CLIP:-}" ]; } ||
+        [ -n "${SWING_RECOVERY_LEFT_CLIP:-}" ] || [ -n "${SWING_RECOVERY_LEGACY_ID:-}" ]; then
+        set -- "$@" -only-testing:ComparisonTests/BallparkSideDetectionUITests
+    fi
+fi
 xcodebuild test -project "$output/SwingMatchUITests.xcodeproj" -scheme SwingMatchUITests \
     -destination "platform=iOS Simulator,id=$simulator" -parallel-testing-enabled NO \
-    -derivedDataPath "$output/DerivedData"
+    -derivedDataPath "$output/DerivedData" "$@"

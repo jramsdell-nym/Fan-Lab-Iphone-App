@@ -94,6 +94,7 @@ final class FavoriteMetCompetition: ObservableObject {
     private let session: URLSession
     private let bearer: () async throws -> String
     var isConfigured: Bool { origin != nil }
+    var destinationID: String? { origin.map { Self.digest($0.absoluteString) } }
 
     init(bearer: @escaping () async throws -> String) {
         self.bearer = bearer
@@ -148,22 +149,28 @@ final class FavoriteMetCompetition: ObservableObject {
 
     func resume() { startDrain() }
 
-    func enqueue(attempt: ChallengeAttempt, nickname: String) {
+    @discardableResult
+    func enqueue(attempt: ChallengeAttempt, nickname: String) -> Bool {
         guard let player = attempt.globalBoardPlayerID, !player.isEmpty,
-              !attempt.versionID.hasSuffix("|film-room") else { return }
+              !attempt.versionID.hasSuffix("|film-room") else { return false }
         let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...40).contains(trimmed.unicodeScalars.count),
               !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
               (-1...1).contains(attempt.cosine), outbox != nil else {
             status = "Your swing is saved, but its score could not be queued."
-            return
+            return false
         }
         let board = Self.boardID(referenceID: player, versionID: attempt.versionID)
         do {
             try outbox?.enqueue(CompetitionSubmission(boardID: board, participantID: attempt.participantID,
                                                       nickname: trimmed, score: attempt.cosine))
+            status = "Score saved. Waiting to sync."
             startDrain()
-        } catch { status = "Your swing is saved, but its score could not be queued." }
+            return true
+        } catch {
+            status = "Your swing is saved, but its score could not be queued."
+            return false
+        }
     }
 
     func refresh(referenceID: String, versionID: String) async {

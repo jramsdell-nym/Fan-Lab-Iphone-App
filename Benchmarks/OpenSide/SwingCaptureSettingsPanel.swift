@@ -74,6 +74,7 @@ struct SwingCaptureSettingsPanel<Options: View>: View {
             Toggle("Swing Match", isOn: $swingMatchEnabled)
                 .accessibilityIdentifier("swingMatchToggle")
         }
+        #if !SWING_DESIGN
         LabeledContent("Hitter") {
             Picker("Batting side", selection: Binding(get: { model.cameraSide }, set: model.setHitterSide)) {
                 Text("Left").tag("L")
@@ -82,6 +83,7 @@ struct SwingCaptureSettingsPanel<Options: View>: View {
             .pickerStyle(.segmented).frame(maxWidth: 170)
             .accessibilityIdentifier("captureHitterSide")
         }
+        #endif
         LabeledContent("Frames") {
             Picker("Capture frames at 60 fps", selection: Binding(get: { model.frameCount }, set: model.setCaptureFrameCount)) {
                 Text("60 · 1 s").tag(60)

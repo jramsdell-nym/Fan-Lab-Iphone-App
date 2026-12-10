@@ -10,11 +10,23 @@ struct SwingLibraryView: View {
     var backupStatus: (SwingLibrary.Entry) -> String? = { _ in nil }
     var onConfigureBackup: (() -> Void)? = nil
     var thumbnailURL: (SwingLibrary.Entry) -> URL? = { _ in nil }
+    #if SWING_DESIGN
+    var pendingCaptures: [SwingLibrary.PendingBattingSideCapture] = []
+    var onChooseSide: (SwingLibrary.PendingBattingSideCapture) -> Void = { _ in }
+    #endif
+
+    private var isEmpty: Bool {
+        #if SWING_DESIGN
+        return entries.isEmpty && pendingCaptures.isEmpty
+        #else
+        return entries.isEmpty
+        #endif
+    }
 
     var body: some View {
         NavigationStack {
             Group {
-                if entries.isEmpty {
+                if isEmpty {
                     if isLoading {
                         ProgressView("Loading swings")
                     } else if let message {
@@ -30,6 +42,32 @@ struct SwingLibraryView: View {
                             Label(message, systemImage: "exclamationmark.triangle")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
+                        #if SWING_DESIGN
+                        if !pendingCaptures.isEmpty {
+                            Section("Original recordings") {
+                                ForEach(pendingCaptures) { capture in
+                                    Button { onChooseSide(capture) } label: {
+                                        HStack(spacing: 12) {
+                                            SwingLibraryThumbnail(url: capture.movieURL, duration: capture.duration,
+                                                                  fallbackSymbol: "video.fill")
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(capture.capturedNickname ?? "Camera swing").font(.headline)
+                                                Text(capture.capturedAt.formatted(date: .abbreviated, time: .standard))
+                                                    .font(.caption).foregroundStyle(.secondary)
+                                                Text(capture.trackingIssue == nil ? "Choose batting side" : "Watch original · Tracking incomplete")
+                                                    .font(.subheadline).foregroundStyle(.tint)
+                                            }
+                                            Spacer(minLength: 0)
+                                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        .padding(.vertical, 3).contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("pendingBattingSide-" + capture.id.uuidString)
+                                }
+                            }
+                        }
+                        #endif
                         ForEach(entries) { entry in
                             HStack(spacing: 14) {
                                 replayButton(for: entry)

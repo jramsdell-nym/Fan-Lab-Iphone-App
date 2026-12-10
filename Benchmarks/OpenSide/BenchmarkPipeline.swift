@@ -10,6 +10,17 @@ struct BenchmarkFailure: LocalizedError {
     init(_ message: String) { self.message = message }
 }
 
+#if SWING_DESIGN
+struct BattingSideUndetermined: LocalizedError {
+    let trackingIssue: String?
+    var errorDescription: String? { "Confirm the batting side to finish this swing." }
+}
+struct InsufficientCameraTracking: LocalizedError {
+    let reason: String
+    var errorDescription: String? { reason }
+}
+#endif
+
 struct BenchmarkConfiguration: Decodable {
     let packageRelease: String
     let packageManifestSHA256: String
@@ -95,7 +106,22 @@ struct BenchmarkCompletion {
 
 /// Called on one background serial worker. Profiled builds wrap the same model operations.
 final class BenchmarkPipeline {
+    private struct TrackedVideo {
+        let replay: SwingVideoReplay
+        let metrics: [String: Double]
+
+        #if SWING_DESIGN
+        var reconstructionIssue: String? {
+            FavoriteMetTrackingQuality.reconstructionIssue(
+                frames: replay.frames.map { ($0.presentationSeconds, $0.joints, $0.bat?.tip) },
+                aspectRatio: Double(replay.aspectRatio))
+        }
+        #endif
+    }
     private var engine: SwingReconstruction?
+    #if SWING_DESIGN
+    private var pendingTracking: TrackedVideo?
+    #endif
     private var completedVideoRuns = 0
     private var completedFixtureRuns = 0
     private let context = CIContext(options: [.cacheIntermediates: false])
@@ -111,20 +137,44 @@ final class BenchmarkPipeline {
         return CACurrentMediaTime() - start
     }
 
-    func video(url: URL, count: Int, side: String, capture: CapturedBenchmark? = nil,
-               sample: FilmRoomSample? = nil, onProgress: ((SwingProcessingPhase) -> Void)? = nil) throws -> BenchmarkCompletion {
+    func video(url: URL, count: Int, side: String?, capture: CapturedBenchmark? = nil,
+               sample: FilmRoomSample? = nil, onSideDetected: ((SwingBattingSide) -> Void)? = nil,
+               onProgress: ((SwingProcessingPhase) -> Void)? = nil) throws -> BenchmarkCompletion {
         let clipReady = capture?.fileReady ?? CACurrentMediaTime()
         return try InferenceProfile.collect(enabled: profilesInference) {
             try reconstructVideo(url: url, count: count, side: side, capture: capture,
-                                 sample: sample, clipReady: clipReady, onProgress: onProgress)
+                                 sample: sample, clipReady: clipReady, recovering: false,
+                                 onSideDetected: onSideDetected, onProgress: onProgress)
         }
     }
 
-    private func reconstructVideo(url: URL, count: Int, side: String, capture: CapturedBenchmark?,
-                                  sample: FilmRoomSample?, clipReady: Double,
+    #if SWING_DESIGN
+    func recoverCamera(url: URL, expectedFrames: Int?, side: SwingBattingSide,
+                       onProgress: ((SwingProcessingPhase) -> Void)? = nil) throws -> BenchmarkCompletion {
+        let origin = CACurrentMediaTime()
+        return try InferenceProfile.collect(enabled: profilesInference) {
+            if let pendingTracking, pendingTracking.replay.url.standardizedFileURL == url.standardizedFileURL {
+                self.pendingTracking = nil
+                defer { engine?.cancel() }
+                onProgress?(.reconstructing(frames: pendingTracking.replay.frames.count))
+                return try finish(pendingTracking, side: side, origin: origin, clipReady: origin,
+                                  mode: "saved-camera-side-confirmation")
+            }
+            return try reconstructVideo(url: url, count: expectedFrames ?? 120, side: side.rawValue,
+                capture: nil, sample: nil, clipReady: origin, recovering: true,
+                readWholeCamera: expectedFrames == nil,
+                onSideDetected: nil, onProgress: onProgress)
+        }
+    }
+    #endif
+
+    private func reconstructVideo(url: URL, count: Int, side: String?, capture: CapturedBenchmark?,
+                                  sample: FilmRoomSample?, clipReady: Double, recovering: Bool, readWholeCamera: Bool = false,
+                                  onSideDetected: ((SwingBattingSide) -> Void)?,
                                   onProgress: ((SwingProcessingPhase) -> Void)?) throws -> BenchmarkCompletion {
         let supportedCount = sample.map { $0.frameCount == count && count >= 2 && capture == nil } ?? [60,120].contains(count)
-        guard supportedCount, let battingSide = SwingBattingSide(rawValue: side) else {
+        var battingSide = side.flatMap(SwingBattingSide.init(rawValue:))
+        guard supportedCount, side == nil || battingSide != nil else {
             throw BenchmarkFailure("Use 60 or 120 source frames and side R or L.")
         }
         // Load separately before a saved-video timing boundary. Live capture preloads first.
@@ -132,7 +182,12 @@ final class BenchmarkPipeline {
         let origin = capture?.lastFrameArrival ?? CACurrentMediaTime()
         let decodeStart = CACurrentMediaTime()
         guard let engine else { throw BenchmarkFailure("Engine unavailable") }
-        defer { engine.cancel() }
+        #if SWING_DESIGN
+        pendingTracking = nil
+        #endif
+        engine.cancel()
+        var retainTracking = false
+        defer { if !retainTracking { engine.cancel() } }
         let asset = AVURLAsset(url: url)
         guard let track = asset.tracks(withMediaType: .video).first else { throw BenchmarkFailure("No video track") }
         let transform = track.preferredTransform
@@ -152,13 +207,32 @@ final class BenchmarkPipeline {
         reader.add(output)
         guard reader.startReading() else { throw reader.error ?? BenchmarkFailure("Reader failed") }
         defer { reader.cancelReading() }
-        try engine.begin(side: battingSide, width: width, height: height)
+        #if SWING_DESIGN
+        if battingSide == nil && transform.a * transform.d - transform.b * transform.c < 0 {
+            throw BenchmarkFailure("This video is mirrored. Record from the hitter’s open side with the rear camera.")
+        }
+        try engine.begin(width: width, height: height)
+        var stance = BallparkStanceEstimator(clipDuration: duration, aspectRatio: Double(width) / Double(height))
+        #else
+        guard let explicitSide = battingSide else { throw BenchmarkFailure("Choose a batting side for this build.") }
+        try engine.begin(side: explicitSide, width: width, height: height)
+        #endif
         var firstPTS = 0.0, lastPTS = -Double.infinity, frames = 0
         var videoFrames: [SwingVideoFrame] = []
         videoFrames.reserveCapacity(count)
         var trackingSeconds = 0.0, bodyPoints = 0, batTips = 0
         func record(_ observation: SwingObservation) {
-            videoFrames.append(SwingVideoFrame(observation, width: width, height: height))
+            let frame = SwingVideoFrame(observation, width: width, height: height)
+            videoFrames.append(frame)
+            #if SWING_DESIGN
+            if battingSide == nil {
+                stance.observe(time: frame.presentationSeconds, joints: frame.joints)
+                if let detected = stance.side {
+                    battingSide = detected
+                    onSideDetected?(detected)
+                }
+            }
+            #endif
             bodyPoints += observation.valid.prefix(12).filter { $0 }.count
             if observation.valid[12] { batTips += 1 }
         }
@@ -166,7 +240,7 @@ final class BenchmarkPipeline {
         let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
             [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &upright)
         guard status == kCVReturnSuccess, let upright else { throw BenchmarkFailure("Cannot allocate upright buffer") }
-        let readWholeClip = sample != nil
+        let readWholeClip = sample != nil || readWholeCamera
         var readerSamples = 0, excludedSamples = 0
         while readWholeClip || frames < count {
             guard let buffer = InferenceProfile.measure(.readerNextBuffer, { output.copyNextSampleBuffer() }) else { break }
@@ -206,8 +280,8 @@ final class BenchmarkPipeline {
             }
         }
         if readWholeClip {
-            guard reader.status == .completed else { throw reader.error ?? BenchmarkFailure("Film Room clip did not finish decoding") }
-            guard frames >= 2 else { throw BenchmarkFailure("Film Room clip has fewer than two displayable frames") }
+            guard reader.status == .completed else { throw reader.error ?? BenchmarkFailure("The saved clip did not finish decoding") }
+            guard frames >= 2 else { throw BenchmarkFailure("The saved clip has fewer than two displayable frames") }
         } else if frames != count {
             throw reader.error ?? BenchmarkFailure("Video has only \(frames) frames; requested \(count)")
         }
@@ -218,18 +292,8 @@ final class BenchmarkPipeline {
         for observation in tail { record(observation) }
         guard videoFrames.count == frames else { throw BenchmarkFailure("Bat batching lost a displayable frame") }
         #endif
-        onProgress?(.reconstructing(frames: frames))
-        let finishStart = CACurrentMediaTime()
-        let motion = try BenchmarkMotion(engine.finish())
-        let finishEnd = CACurrentMediaTime()
-        let warmth = completedVideoRuns == 0 ? "first-prediction" : "reused-detectors-after-completed-swing"
-        completedVideoRuns += 1
         var metrics: [String: Double] = ["detector_constructor_load_seconds": loadSeconds,
-            "clip_to_reconstruction_seconds": finishEnd-clipReady,
-            "input_to_reconstruction_seconds": finishEnd-origin,
-            "decode_and_track_seconds": finishStart-decodeStart,
-            "tracking_seconds": trackingSeconds, "finish_including_redshift_load_seconds": finishEnd-finishStart,
-            "bat_length_constraint_seconds": motion.batConstraintSeconds,
+            "decode_and_track_seconds": CACurrentMediaTime()-decodeStart, "tracking_seconds": trackingSeconds,
             "source_first_pts": firstPTS, "source_last_pts": lastPTS, "source_duration_seconds": lastPTS-firstPTS,
             "source_width": Double(width), "source_height": Double(height),
             "body_point_availability": Double(bodyPoints)/Double(frames*12), "bat_tip_frames": Double(batTips)]
@@ -245,11 +309,53 @@ final class BenchmarkPipeline {
             metrics["capture_dropped_frames"] = Double(capture.droppedFrames)
             metrics.merge(capture.exposureMetrics) { _, measured in measured }
         }
-        return BenchmarkCompletion(motion: motion, origin: origin, metrics: metrics, frameCount: frames,
-            mode: capture == nil ? "saved-video-postcapture-proxy" : "live-camera-end-of-input",
-            warmth: warmth, source: url.lastPathComponent, battingSide: side,
-            videoReplay: SwingVideoReplay(url: url, frames: videoFrames,
-                                          aspectRatio: CGFloat(width) / CGFloat(height)))
+        let tracked = TrackedVideo(replay: SwingVideoReplay(url: url, frames: videoFrames,
+            aspectRatio: CGFloat(width) / CGFloat(height)), metrics: metrics)
+        guard let battingSide else {
+            #if SWING_DESIGN
+            let issue = tracked.reconstructionIssue
+            if issue == nil {
+                pendingTracking = tracked
+                retainTracking = true
+            }
+            throw BattingSideUndetermined(trackingIssue: issue)
+            #else
+            throw BenchmarkFailure("Choose a batting side for this build.")
+            #endif
+        }
+        onProgress?(.reconstructing(frames: frames))
+        let mode = recovering ? "saved-camera-side-confirmation"
+            : capture == nil ? "saved-video-postcapture-proxy" : "live-camera-end-of-input"
+        return try finish(tracked, side: battingSide, origin: origin, clipReady: clipReady, mode: mode)
+    }
+
+    private func finish(_ tracked: TrackedVideo, side: SwingBattingSide, origin: Double,
+                        clipReady: Double, mode: String) throws -> BenchmarkCompletion {
+        guard let engine else { throw BenchmarkFailure("Engine unavailable") }
+        let start = CACurrentMediaTime()
+        #if SWING_DESIGN
+        if mode == "saved-camera-side-confirmation", let issue = tracked.reconstructionIssue {
+            throw InsufficientCameraTracking(reason: issue)
+        }
+        let motion = try BenchmarkMotion(engine.finish(side: side))
+        #else
+        let motion = try BenchmarkMotion(engine.finish())
+        #endif
+        let end = CACurrentMediaTime()
+        let warmth = completedVideoRuns == 0 ? "first-prediction" : "reused-detectors-after-completed-swing"
+        completedVideoRuns += 1
+        var metrics = tracked.metrics
+        if mode == "saved-camera-side-confirmation" {
+            metrics["side_confirmation_to_reconstruction_seconds"] = end - clipReady
+        } else {
+            metrics["clip_to_reconstruction_seconds"] = end - clipReady
+            metrics["input_to_reconstruction_seconds"] = end - origin
+        }
+        metrics["finish_including_redshift_load_seconds"] = end - start
+        metrics["bat_length_constraint_seconds"] = motion.batConstraintSeconds
+        return BenchmarkCompletion(motion: motion, origin: origin, metrics: metrics,
+            frameCount: tracked.replay.frames.count, mode: mode, warmth: warmth,
+            source: tracked.replay.url.lastPathComponent, battingSide: side.rawValue, videoReplay: tracked.replay)
     }
 
     func fixture(_ name: String) throws -> BenchmarkCompletion {
